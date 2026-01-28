@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Bridge</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.2/dist/ethers.umd.min.js"></script>
+  <style>
+    body { font-family: Arial; background:#f5f5f5; padding:40px }
+    button { padding:12px 20px; margin:6px 0; width:100% }
+    #status { margin-top:12px }
+  </style>
+</head>
+<body>
+
+<h3>LayerZero OFT Bridge (BSC → Polygon)</h3>
+
+<button onclick="connect()">Connect MetaMask</button>
+<button onclick="checkAllowance()">Check Allowance</button>
+<button onclick="approve()">Approve Token</button>
+<button onclick="bridge()">Bridge Tokens</button>
+
+<div id="status"></div>
+
+<script>
+const TOKEN = "0xd96C87dA760E02E01E1755d52Ab557Bf744B18e8";
+const ADAPTER = "0xB9947FFC11Ee38835bcD78188CBA81067cC52585";
+const DST_EID = 40109; // Polygon Amoy
+const AMOUNT = ethers.parseEther("0.4");
+
+let provider, signer, user;
+
+const ERC20_ABI = [
+  "function allowance(address,address) view returns (uint256)",
+  "function approve(address,uint256) returns (bool)",
+  "function balanceOf(address) view returns (uint256)"
+];
+
+const OFT_ABI = [
+  "function quoteSend((uint32,bytes32,uint256,uint256,bytes,bytes,bytes), bool) view returns (tuple(uint256,uint256))",
+  "function send((uint32,bytes32,uint256,uint256,bytes,bytes,bytes), (uint256,uint256), address) payable",
+    "function peers(uint32) view returns (bytes32)",   // ✅ add this
+      "function setPeer(uint32, bytes32)"  // ✅ add this
+
+
+];
+
+function log(msg) {
+  document.getElementById("status").innerText = msg;
+}
+
+async function connect() {
+  provider = new ethers.BrowserProvider(window.ethereum);
+  signer = await provider.getSigner();
+  user = await signer.getAddress();
+  log("Connected: " + user);
+}
+
+async function checkAllowance() {
+  const token = new ethers.Contract(TOKEN, ERC20_ABI, provider);
+  const allowance = await token.allowance(user, ADAPTER);
+  log("Allowance: " + ethers.formatEther(allowance));
+}
+
+async function approve() {
+  const token = new ethers.Contract(TOKEN, ERC20_ABI, signer);
+  const tx = await token.approve(ADAPTER, ethers.MaxUint256);
+  log("Approving...");
+  await tx.wait();
+  log("Approval successful");
+}
+
+function addressToBytes32(addr) {
+  return ethers.zeroPadValue(addr, 32);
+}
+
+
+
+async function setPeer() {
+  const oft = new ethers.Contract(ADAPTER, OFT_ABI, signer);
+
+  const polygonOFT = "0xd96C87dA760E02E01E1755d52Ab557Bf744B18e8"; // replace with your destination OFT
+  const dstEid = 40267; // Polygon Amoy
+  const peerBytes32 = addressToBytes32(polygonOFT);
+
+  const tx = await oft.setPeer(dstEid, peerBytes32);
+  console.log("Setting peer, tx hash:", tx.hash);
+
+  await tx.wait();
+  console.log("Peer set successfully!");
+}
+
+
+async function bridge() {
+  const oft = new ethers.Contract(ADAPTER, OFT_ABI, signer);
+
+  // Destination details
+  const dstEid = 40267; // BSC Testnet or Polygon Amoy
+  const polygonOFT = "0xd96C87dA760E02E01E1755d52Ab557Bf744B18e8"; // destination OFT
+
+  // Convert addresses to bytes32
+  const peerBytes32 = ethers.zeroPadValue(polygonOFT, 32);
+  const userBytes32 = ethers.zeroPadValue(user, 32);
+
+  // Ensure peer is set
+  const currentPeer = await oft.peers(dstEid);
+  if (currentPeer !== peerBytes32) {
+    const tx = await oft.setPeer(dstEid, peerBytes32);
+    console.log("Setting peer, tx hash:", tx.hash);
+    await tx.wait();
+    console.log("Peer set successfully!");
+  }
+
+  // Keep it as a plain array:
+const sendParam = [
+    dstEid,                      // uint32
+    userBytes32,                  // bytes32
+    AMOUNT,                       // uint256
+    AMOUNT * 95n / 100n,          // minAmountLD
+    "0x0003010011010000000000000000000000000000fde8", // extraOptions
+    "0x",                         // composeMsg
+    "0x"                          // oftCmd
+];
+
+// quoteSend must return a fresh array, not destructure fee[0] directly
+let fee;
+try {
+    fee = await oft.quoteSend(sendParam, false);  // returns a tuple [feeAmount, somethingElse]
+    console.log("Fee quote:", fee[0].toString());
+} catch (err) {
+    console.error("quoteSend failed:", err);
+    return;
+}
+
+// Make a copy of fee array before sending (ethers v6 requires mutable arrays)
+const feeArray = [...fee];
+
+try {
+    console.log("Bridging tokens...");
+    const tx = await oft.send(sendParam, feeArray, user, { value: feeArray[0] });
+    console.log("Sending tx:", tx.hash);
+    await tx.wait();
+    console.log("Bridge tx sent successfully 🚀");
+} catch (err) {
+    console.error("Send failed:", err);
+}
+}
+
+</script>
+
+</body>
+</html>
